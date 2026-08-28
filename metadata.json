@@ -1,0 +1,6 @@
+{
+  "name": "The Placement Week Scheduler",
+  "description": "Production-grade placement week scheduling and replanning architecture with multi-constraint validation and coordinator control center.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

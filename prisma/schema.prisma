@@ -1,0 +1,298 @@
+// Prisma Schema for The Placement Week Scheduler
+// Domain Entities: Student, Company, Room, Panel, Shortlist, Interview, ReplanEvent, ScheduleChange, Conflict
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum StudentStatus {
+  ELIGIBLE
+  SCHEDULED
+  COMPLETED
+  UNSCHEDULED
+  WITHDRAWN
+}
+
+enum CompanyStatus {
+  ACTIVE
+  DELAYED
+  COMPLETED
+  AT_RISK
+}
+
+enum InterviewStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  FAILED
+  MOVED
+  DELAYED
+  UNSCHEDULED
+}
+
+enum ReplanEventType {
+  COMPANY_DELAY
+  PANEL_UNAVAILABLE
+  STUDENT_WITHDRAWAL
+  ROOM_UNAVAILABLE
+  MANUAL_REPLAN
+}
+
+enum ChangeType {
+  MOVED_TIME
+  MOVED_ROOM
+  MOVED_PANEL
+  CANCELLED
+  REASSIGNED
+}
+
+enum ConflictType {
+  STUDENT_OVERLAP
+  ROOM_CONFLICT
+  PANEL_CONFLICT
+  OPERATING_WINDOW
+  ELIGIBILITY
+  RESOURCE_EXHAUSTION
+}
+
+enum ConflictSeverity {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum ConflictStatus {
+  ACTIVE
+  RESOLVED
+}
+
+model Student {
+  id         String        @id @default(uuid())
+  name       String
+  email      String        @unique
+  collegeId  String        @unique
+  cgpa       Float
+  branch     String
+  status     StudentStatus @default(ELIGIBLE)
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+
+  shortlists Shortlist[]
+  interviews Interview[]
+
+  @@index([status])
+  @@index([collegeId])
+  @@index([cgpa])
+}
+
+model PlacementWeek {
+  id            String      @id @default(uuid())
+  weekNumber    Int         @default(1)
+  startDate     DateTime
+  endDate       DateTime
+  status        String      @default("ACTIVE") // ACTIVE, COMPLETED
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  interviews    Interview[]
+  replanEvents  ReplanEvent[]
+  conflicts     Conflict[]
+  disruptions   Disruption[]
+
+  @@index([status])
+  @@index([weekNumber])
+}
+
+model Company {
+  id                String        @id @default(uuid())
+  name              String        @unique
+  priorityTier      Int           @default(1) // 1, 2, or 3
+  cgpaCutoff        Float
+  interviewDuration Int           @default(45) // duration in minutes
+  panelsCount       Int           @default(1)
+  day               Int           @default(1) // 1 to 4
+  startTime         String        // e.g. "09:00"
+  endTime           String        // e.g. "17:00"
+  status            CompanyStatus @default(ACTIVE)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  panels            Panel[]
+  shortlists        Shortlist[]
+  interviews        Interview[]
+
+  @@index([day])
+  @@index([status])
+  @@index([priorityTier])
+}
+
+model Room {
+  id         String      @id @default(uuid())
+  name       String      @unique
+  capacity   Int         @default(1)
+  available  Boolean     @default(true)
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+
+  interviews Interview[]
+
+  @@index([available])
+}
+
+model Panel {
+  id         String      @id @default(uuid())
+  name       String
+  companyId  String
+  company    Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  active     Boolean     @default(true)
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+
+  interviews Interview[]
+
+  @@index([companyId])
+  @@index([active])
+}
+
+model Shortlist {
+  id        String   @id @default(uuid())
+  studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([studentId, companyId])
+  @@index([studentId])
+  @@index([companyId])
+}
+
+model Interview {
+  id              String          @id @default(uuid())
+  weekId          String
+  week            PlacementWeek   @relation(fields: [weekId], references: [id], onDelete: Cascade)
+  studentId       String
+  student         Student         @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  companyId       String
+  company         Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  panelId         String?
+  panel           Panel?          @relation(fields: [panelId], references: [id], onDelete: SetNull)
+  roomId          String?
+  room            Room?           @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  day             Int             @default(1) // Placement Day 1-4
+  startTime       DateTime
+  endTime         DateTime
+  status          InterviewStatus @default(SCHEDULED)
+  unscheduledReason String?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  conflicts       Conflict[]
+  scheduleChanges ScheduleChange[]
+
+  @@index([weekId])
+  @@index([studentId])
+  @@index([companyId])
+  @@index([roomId])
+  @@index([panelId])
+  @@index([day])
+  @@index([startTime])
+  @@index([status])
+}
+
+model ReplanEvent {
+  id              String           @id @default(uuid())
+  weekId          String?
+  week            PlacementWeek?   @relation(fields: [weekId], references: [id], onDelete: Cascade)
+  type            ReplanEventType
+  description     String
+  createdAt       DateTime         @default(now())
+
+  scheduleChanges ScheduleChange[]
+
+  @@index([weekId])
+  @@index([type])
+  @@index([createdAt])
+}
+
+model ScheduleChange {
+  id              String       @id @default(uuid())
+  replanEventId   String
+  replanEvent     ReplanEvent  @relation(fields: [replanEventId], references: [id], onDelete: Cascade)
+  interviewId     String
+  interview       Interview    @relation(fields: [interviewId], references: [id], onDelete: Cascade)
+  changeType      ChangeType
+  oldRoomId       String?
+  newRoomId       String?
+  oldPanelId      String?
+  newPanelId      String?
+  oldStartTime    DateTime?
+  newStartTime    DateTime?
+  reason          String
+  affectedStudent String?
+  affectedCompany String?
+  createdAt       DateTime     @default(now())
+
+  @@index([replanEventId])
+  @@index([interviewId])
+  @@index([changeType])
+}
+
+enum DisruptionType {
+  COMPANY_LATE
+  PANEL_UNAVAILABLE
+  STUDENT_WITHDRAWN
+  ROOM_UNAVAILABLE
+}
+
+enum DisruptionStatus {
+  PENDING
+  APPLIED
+  RESOLVED
+}
+
+model Disruption {
+  id           String           @id @default(uuid())
+  weekId       String?
+  week         PlacementWeek?   @relation(fields: [weekId], references: [id], onDelete: Cascade)
+  type         DisruptionType
+  entityId     String?
+  delayMinutes Int?
+  day          Int?
+  startTime    DateTime?
+  endTime      DateTime?
+  details      String?
+  status       DisruptionStatus @default(PENDING)
+  createdAt    DateTime         @default(now())
+
+  @@index([weekId])
+  @@index([type])
+  @@index([status])
+}
+
+model Conflict {
+  id          String           @id @default(uuid())
+  weekId      String?
+  week        PlacementWeek?   @relation(fields: [weekId], references: [id], onDelete: Cascade)
+  interviewId String?
+  interview   Interview?       @relation(fields: [interviewId], references: [id], onDelete: Cascade)
+  type        ConflictType
+  severity    ConflictSeverity @default(HIGH)
+  description String
+  status      ConflictStatus   @default(ACTIVE)
+  createdAt   DateTime         @default(now())
+  resolvedAt  DateTime?
+
+  @@index([weekId])
+  @@index([interviewId])
+  @@index([type])
+  @@index([severity])
+  @@index([status])
+}
