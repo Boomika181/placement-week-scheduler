@@ -85,4 +85,7 @@ async function runRoomsModuleTests() {
   }
 }
 
-runRoomsModuleTests().catch(console.error);
+runRoomsModuleTests().catch((error) => {
+  console.error('runRoomsModuleTests failed unexpectedly:', error);
+  process.exit(1);
+});
