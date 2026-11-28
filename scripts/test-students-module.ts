@@ -103,4 +103,7 @@ async function runStudentsModuleTests() {
   }
 }
 
-runStudentsModuleTests().catch(console.error);
+runStudentsModuleTests().catch((error) => {
+  console.error('runStudentsModuleTests failed unexpectedly:', error);
+  process.exit(1);
+});
