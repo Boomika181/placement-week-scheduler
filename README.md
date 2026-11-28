@@ -278,6 +278,71 @@ Server URL: **`http://localhost:3000`**
 
 ---
 
+## 🐳 Docker & Docker Compose Setup
+
+Run the complete Placement Week Scheduler stack (Node.js 22 production server + PostgreSQL 16 + automatic Prisma schema initialization) in containers.
+
+### Prerequisites
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (macOS / Windows) or Docker Engine + Docker Compose v2 (Linux)
+- Verify Docker is running:
+  ```bash
+  docker --version
+  docker compose version
+  ```
+
+### Environment Configuration
+1. Create a local `.env` file from `.env.example` (never commit `.env`):
+   ```bash
+   cp .env.example .env
+   ```
+2. Review or customize the Docker Compose development variables in `.env`:
+   - `POSTGRES_DB` (default: `placement_scheduler`)
+   - `POSTGRES_USER` (default: `placement_user`)
+   - `POSTGRES_PASSWORD` (default: `change_me_local_dev_password` — override for local dev; never use production credentials)
+   - `POSTGRES_PORT` (default: `5432`)
+   - `PORT` (default: `3000`)
+   - `APP_URL` (default: `http://localhost:3000`)
+   - `GEMINI_API_KEY` (optional, preserved for Gemini AI features)
+
+### Build, Database Initialization & Startup
+```bash
+docker compose up --build -d
+```
+*(If host port `5432` is already in use locally, override it with `POSTGRES_PORT=5433 docker compose up --build -d`; containers still communicate internally over `postgres:5432`.)*
+What happens automatically:
+1. **`postgres`** starts PostgreSQL 16 (`postgres:16-alpine`) with a named persistent volume (`postgres_data`) and waits until `pg_isready` reports healthy.
+2. **`db-init`** runs `npm run db:push` (`prisma db push`, without `--accept-data-loss`) against the `postgres` service hostname to synchronize `prisma/schema.prisma`.
+3. **`app`** starts only after `postgres` is healthy and `db-init` completes successfully, binding `0.0.0.0:3000` inside the container as the non-root `node` user.
+
+Check container status and logs:
+```bash
+docker compose ps
+docker compose logs -f app
+```
+
+### Application Access & Health Check
+- **Application UI**: **`http://localhost:3000`**
+- **API Health Check**:
+  ```bash
+  curl http://localhost:3000/api/health
+  ```
+- **Verify Database Connectivity**:
+  ```bash
+  curl http://localhost:3000/api/status
+  ```
+
+### Stopping Containers (Preserve vs Reset Database)
+- **Stop containers and preserve local PostgreSQL data** (keeps the `postgres_data` volume):
+  ```bash
+  docker compose down
+  ```
+- **Stop containers and completely reset the local development database** (removes the `postgres_data` volume):
+  ```bash
+  docker compose down -v
+  ```
+
+---
+
 ## 🧪 Master Automated Test Suite Commands
 
 ```bash
