@@ -50,6 +50,7 @@ enum ChangeType {
   MOVED_PANEL
   CANCELLED
   REASSIGNED
+  UNSCHEDULED
 }
 
 enum ConflictType {
@@ -122,6 +123,7 @@ model Company {
   endTime           String        // e.g. "17:00"
   status            CompanyStatus @default(ACTIVE)
   createdAt         DateTime      @default(now())
+
   updatedAt         DateTime      @updatedAt
 
   panels            Panel[]

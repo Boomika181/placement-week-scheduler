@@ -26,7 +26,8 @@ export type ChangeType =
   | 'MOVED_ROOM'
   | 'MOVED_PANEL'
   | 'CANCELLED'
-  | 'REASSIGNED';
+  | 'REASSIGNED'
+  | 'UNSCHEDULED';
 
 export type ConflictType =
   | 'STUDENT_OVERLAP'

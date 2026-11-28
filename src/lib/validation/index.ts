@@ -36,10 +36,12 @@ export const ReplanEventTypeEnum = z.enum([
 ]);
 
 export const ChangeTypeEnum = z.enum([
-  'ROOM_SWAP',
-  'TIME_SHIFT',
-  'PANEL_REASSIGNMENT',
+  'MOVED_TIME',
+  'MOVED_ROOM',
+  'MOVED_PANEL',
   'CANCELLED',
+  'REASSIGNED',
+  'UNSCHEDULED',
 ]);
 
 export const ConflictTypeEnum = z.enum([
