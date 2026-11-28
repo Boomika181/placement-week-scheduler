@@ -284,7 +284,7 @@ Server URL: **`http://localhost:3000`**
 # Run Master E2E & Robustness Audit Suite (26 assertions)
 npx tsx scripts/test-e2e-master.ts
 
-# Run Individual Module & Integration Test Suites (103 assertions)
+# Run Individual Module & Integration Test Suites (99 assertions)
 npx tsx scripts/test-replanning.ts       # 17 assertions
 npx tsx scripts/test-metrics.ts          # 11 assertions
 npx tsx scripts/test-rooms-module.ts     # 12 assertions
@@ -298,13 +298,13 @@ npx tsx scripts/test-dashboard.ts        # 11 assertions
 npm run lint
 ```
 
-**Total Automated Test Coverage**: **129 PASSED, 0 FAILED, 0 LINT ERRORS**.
+**Total Automated Test Coverage**: **125 PASSED, 0 FAILED, 0 LINT ERRORS**.
 
 ---
 
 ## 🎯 Submission Verification Summary
 
-- **Total Automated Test Assertions**: **129 PASSED, 0 FAILED**
+- **Total Automated Test Assertions**: **125 PASSED, 0 FAILED**
 - **TypeScript Typecheck Status**: **0 LINT ERRORS** (`npm run lint` clean)
 - **Database Schema**: Fully synchronized via Prisma ORM (`prisma/schema.prisma`)
 - **Backend API & Frontend GUI**: 100% database-derived with 0 hardcoded fallback numbers
