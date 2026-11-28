@@ -343,6 +343,70 @@ docker compose logs -f app
 
 ---
 
+## ⚡ API Performance Testing (Grafana k6)
+
+### Architecture & Purpose
+The repository includes a reusable, non-destructive API performance-testing suite ([performance/read-only-api.js](performance/read-only-api.js)) integrated into [docker-compose.yml](docker-compose.yml) via an optional `performance` profile (`grafana/k6:0.55.0`):
+- **Isolated & Optional**: The `k6` service uses `profiles: ["performance"]` so it never starts during a normal `docker compose up`.
+- **Internal Networking**: Connects to the running application over the Docker Compose network (`http://app:3000`) after the `app` health check passes.
+- **Read-Only Safety**: Strictly exercises read-only `GET` endpoints only — never targets state-changing or destructive routes (`/dataset/reset`, `/dataset/generate`, `/schedule/generate`, `/replan`).
+- **Artifacts**: Scripts are mounted read-only (`/scripts:ro`); optional JSON summaries export to `performance/results/` (gitignored).
+
+### Tested Read-Only Endpoints
+- `GET /api/health`
+- `GET /api/dashboard`
+- `GET /api/companies`
+- `GET /api/rooms`
+- `GET /api/interviews?day=1`
+- `GET /api/schedule?day=1`
+- `GET /api/metrics`
+
+### Running Tests
+Ensure the Docker Compose stack is running (`docker compose up -d`), then run:
+
+**1. Smoke Test (`1` VU, `30s`)** — verifies baseline responsiveness and payload validity:
+```bash
+TEST_PROFILE=smoke docker compose --profile performance run --rm --no-deps k6 \
+  run --summary-export=/results/smoke-summary.json /scripts/read-only-api.js
+```
+
+**2. Staged Load Test (`1 → 5 → 10` VUs, `90s` total)** — ramps `15s → 1 VU`, `15s → 5 VUs`, `15s → 10 VUs`, holds `30s @ 10 VUs`, ramps `15s → 0 VUs`:
+```bash
+TEST_PROFILE=load docker compose --profile performance run --rm --no-deps k6 \
+  run --summary-export=/results/load-summary.json /scripts/read-only-api.js
+```
+
+### Metrics & Target Thresholds
+- **Metrics Collected**: Total requests (`http_reqs`), throughput (`req/s`), latency (`avg`, `med`, `p90`, `p95`, `p99`, `max`), per-endpoint `Trend` latencies, HTTP error rate (`http_req_failed`), and structural payload `checks`.
+- **Development Thresholds**:
+  - `http_req_failed < 1%`
+  - `http_req_duration p(95) < 2000ms`
+  - `http_req_duration p(99) < 4000ms`
+  - `checks > 99%`
+
+### Verified Local Docker Benchmark Results
+Measured on local Docker Desktop (`aarch64`, Node.js 22 container + PostgreSQL 16 container):
+
+| Profile | VUs / Duration | Requests | Throughput | Avg | Med | p90 | p95 | p99 | Error Rate | Checks | Thresholds |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **Smoke** | 1 VU / 30s | 182 | 5.85 req/s | 24.26 ms | 11.04 ms | 91.12 ms | 95.37 ms | 106.86 ms | 0.00% | 364/364 (100%) | **PASS** |
+| **Staged Load** | 1→5→10→0 VUs / 90s | 2,877 | 31.66 req/s | 43.74 ms | 23.02 ms | 128.60 ms | 171.35 ms | 211.00 ms | 0.00% | 5,754/5,754 (100%) | **PASS** |
+
+**Per-Endpoint Latency (Staged Load, 10 max VUs)**:
+- `GET /api/companies`: `avg 143.61 ms`, `p95 213.02 ms`, `p99 230.68 ms` (~1.87 MB/response)
+- `GET /api/rooms`: `avg 76.33 ms`, `p95 151.43 ms`, `p99 177.50 ms` (~999 KB/response)
+- `GET /api/interviews?day=1`: `avg 38.10 ms`, `p95 76.50 ms`, `p99 82.23 ms` (~369 KB/response)
+- `GET /api/schedule?day=1`: `avg 24.70 ms`, `p95 41.18 ms`, `p99 50.62 ms` (~224 KB/response)
+- `GET /api/metrics`: `avg 15.90 ms`, `p95 27.97 ms`, `p99 32.45 ms` (~17 KB/response)
+- `GET /api/dashboard`: `avg 5.07 ms`, `p95 9.71 ms`, `p99 15.47 ms` (~433 B/response)
+- `GET /api/health`: `avg 2.50 ms`, `p95 6.19 ms`, `p99 33.85 ms` (~99 B/response)
+
+### Known Limitations & Identified Bottlenecks
+- **Local Benchmark Scope**: Executed on a single developer machine (Docker Desktop) up to 10 VUs against a read-only workload; these results establish a repeatable local baseline and do **not** prove production horizontal scalability.
+- **Large Eager-Loaded Payloads**: `GET /api/companies` (~1.87 MB) and `GET /api/rooms` (~999 KB) eagerly include nested Prisma relations (`shortlists -> student`, `interviews -> student/company/panel`), causing 1.4 GB (`16 MB/s`) of response transfer during the 90-second load test and dominating tail latency. Adding pagination, field projection (`select`), or response compression (`compression` middleware) would significantly reduce bandwidth and p95/p99 latency.
+
+---
+
 ## 🧪 Master Automated Test Suite Commands
 
 ```bash

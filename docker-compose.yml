@@ -55,5 +55,21 @@ services:
       start_period: 15s
     restart: unless-stopped
 
+  k6:
+    image: grafana/k6:0.55.0
+    profiles:
+      - performance
+    environment:
+      BASE_URL: http://app:3000
+      TEST_PROFILE: ${TEST_PROFILE:-smoke}
+    volumes:
+      - ./performance:/scripts:ro
+      - ./performance/results:/results
+    depends_on:
+      app:
+        condition: service_healthy
+    command: ["run", "/scripts/read-only-api.js"]
+    restart: "no"
+
 volumes:
   postgres_data:
