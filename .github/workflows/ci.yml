@@ -97,3 +97,6 @@ jobs:
 
       - name: Run PostgreSQL Persistence & Transaction Rollback tests
         run: npx tsx scripts/test-postgres-persistence.ts
+
+      - name: Run API Optimization & Pagination Regression tests (PostgreSQL)
+        run: npx tsx scripts/test-api-optimizations.ts

@@ -1,4 +1,5 @@
 import express from 'express';
+import compression from 'compression';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
@@ -17,6 +18,7 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
   const HOST = process.env.HOST || 'localhost';
 
+  app.use(compression({ threshold: 1024, level: 6 }));
   app.use(express.json());
 
   // Initialization: Seed database if empty and connected

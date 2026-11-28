@@ -403,7 +403,39 @@ Measured on local Docker Desktop (`aarch64`, Node.js 22 container + PostgreSQL 1
 
 ### Known Limitations & Identified Bottlenecks
 - **Local Benchmark Scope**: Executed on a single developer machine (Docker Desktop) up to 10 VUs against a read-only workload; these results establish a repeatable local baseline and do **not** prove production horizontal scalability.
-- **Large Eager-Loaded Payloads**: `GET /api/companies` (~1.87 MB) and `GET /api/rooms` (~999 KB) eagerly include nested Prisma relations (`shortlists -> student`, `interviews -> student/company/panel`), causing 1.4 GB (`16 MB/s`) of response transfer during the 90-second load test and dominating tail latency. Adding pagination, field projection (`select`), or response compression (`compression` middleware) would significantly reduce bandwidth and p95/p99 latency.
+- **Initial Baseline Bottlenecks (Before Optimization)**: `GET /api/companies` (~1.87 MB) and `GET /api/rooms` (~999 KB) eagerly loaded full nested Prisma relations (`shortlists -> student`, `interviews -> student/company/panel`), causing 1.4 GB (`16 MB/s`) of response transfer during the 90-second load test and dominating tail latency.
+
+### Backend Performance Optimization (Phase 4)
+Based on the baseline k6 measurements, the following targeted backend and database optimizations were implemented without breaking frontend compatibility:
+1. **Company API Projection & Grouped DB Aggregation** (`src/lib/services/companyService.ts`): Replaced eager loading of 4,299 shortlists + nested `Student` records and full `Interview` rows with a Prisma `select` projection, `_count` for `shortlists`/`panels`, and a single PostgreSQL `prisma.interview.groupBy({ by: ['companyId', 'status'] })` aggregation. Detail records remain available via `GET /api/companies/:id`.
+2. **Room API Selective Projection** (`src/lib/services/roomService.ts`): Replaced full `include` of nested `Student`, `Company`, and `Panel` tables with selective `select` projections preserving all fields rendered by `RoomsPageView.tsx` (`id`, `name`, `collegeId`) while stripping unused columns.
+3. **Validated Pagination** (`src/lib/validation/pagination.ts`, `GET /api/companies`, `GET /api/rooms`): Added optional `page` and `limit` query parameters (`MAX_PAGE_LIMIT = 100`, HTTP `400` on invalid values) returning `total` and `pagination` metadata (`page`, `limit`, `total`, `totalPages`, `hasNextPage`, `hasPreviousPage`) while remaining backward-compatible when omitted.
+4. **Express Gzip Compression** (`server.ts`): Added `compression({ threshold: 1024, level: 6 })` to compress JSON payloads `>= 1 KB` without adding overhead to tiny responses like `/api/health` (`99 B`) or `/api/dashboard` (`430 B`).
+5. **Composite PostgreSQL Indexes** (`prisma/schema.prisma`): Added 5 composite indexes aligned with hot query patterns: `Company(day, priorityTier, name)`, `Interview(day, startTime)`, `Interview(companyId, status)`, `Interview(roomId, day, startTime)`, and `Interview(weekId, day, status)`.
+
+### Before-and-After Comparison (90s Staged Load Test: `1 → 5 → 10 → 0` VUs)
+
+| Metric | Baseline (Before) | Optimized (After) | Change |
+|---|---:|---:|---:|
+| **Total Requests** | 2,877 | **3,318** | **+15.3%** |
+| **Throughput (req/s)** | 31.66 req/s | **36.74 req/s** | **+16.0%** |
+| **Average Latency** | 43.74 ms | **19.90 ms** | **-54.5%** |
+| **Median Latency** | 23.02 ms | **12.38 ms** | **-46.2%** |
+| **p90 Latency** | 128.60 ms | **49.02 ms** | **-61.9%** |
+| **p95 Latency** | 171.35 ms | **57.77 ms** | **-66.3%** |
+| **p99 Latency** | 211.00 ms | **72.99 ms** | **-65.4%** |
+| **HTTP Error Rate** | 0.00% | **0.00%** | Unchanged |
+| **Total Data Transferred (k6)** | 1.4 GB (16 MB/s) | **459 MB (5.1 MB/s)** | **-67.2%** |
+| **`GET /api/companies` Avg / p95** | 143.61 ms / 213.02 ms | **6.71 ms / 12.38 ms** | **-95.3% / -94.2%** |
+| **`GET /api/companies` Payload (Raw / Gzip)** | 1,874,609 B / — | **20,320 B / 2,290 B** | **-98.9% / -99.88%** |
+| **`GET /api/rooms` Avg / p95** | 76.33 ms / 151.43 ms | **42.27 ms / 69.29 ms** | **-44.6% / -54.2%** |
+| **`GET /api/rooms` Payload (Raw / Gzip)** | 998,880 B / — | **336,639 B / 29,452 B** | **-66.3% / -97.1%** |
+
+**Smoke Test (1 VU, 30s — After Optimization)**: `196` requests (`6.39 req/s`), `avg 11.85 ms`, `med 7.91 ms`, `p95 32.82 ms`, `p99 34.40 ms`, `0.00%` error rate, `392/392` checks passed, `25.87 MB` transferred (down from `91 MB`).
+
+### Remaining Performance Limitations
+- `GET /api/rooms` without `?day=` still returns interviews across all 4 placement days (`336.6 KB` raw / `29.5 KB` gzip); filtering by `?day=` (which `RoomsPageView.tsx` already does) or using `page`/`limit` reduces this further.
+- `GET /api/interviews?day=1` (`368.6 KB` raw / `17.2 KB` gzip, `avg 34.56 ms`) and `GET /api/schedule?day=1` (`223.8 KB` raw / `13.8 KB` gzip, `avg 30.58 ms`) are now the top remaining latency contributors and could benefit from selective field projection and pagination in a future iteration.
 
 ---
 

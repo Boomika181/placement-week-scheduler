@@ -133,6 +133,7 @@ model Company {
   @@index([day])
   @@index([status])
   @@index([priorityTier])
+  @@index([day, priorityTier, name])
 }
 
 model Room {
@@ -207,6 +208,10 @@ model Interview {
   @@index([day])
   @@index([startTime])
   @@index([status])
+  @@index([day, startTime])
+  @@index([companyId, status])
+  @@index([roomId, day, startTime])
+  @@index([weekId, day, status])
 }
 
 model ReplanEvent {
