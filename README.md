@@ -243,6 +243,14 @@ The system natively supports all 4 operational disruption defense workflows spec
 
 ---
 
+## ⚠️ Security & Limitations
+
+This repository is an educational and demonstration application built for local evaluation. Its backend API currently does **not** implement authentication or authorization; all endpoints (including scheduling, replanning, and dataset management routes) are unauthenticated.
+
+Do **not** expose this application to untrusted networks or use it with sensitive, personal, or production data.
+
+---
+
 ## ⚙️ Environment Variables (`.env`)
 
 ```env
