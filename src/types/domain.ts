@@ -44,6 +44,7 @@ export enum ChangeType {
   MOVED_PANEL = 'MOVED_PANEL',
   CANCELLED = 'CANCELLED',
   REASSIGNED = 'REASSIGNED',
+  UNSCHEDULED = 'UNSCHEDULED',
 }
 
 export interface Student {

@@ -27,6 +27,7 @@ import { IPlacementRepository } from './repository';
 import { ScheduleQualityMetrics } from '../types/metrics';
 import { ScheduleMetricsCalculator } from '../lib/scheduling/metrics';
 import { ScheduledInterview, SchedulingCompany } from '../lib/scheduling/types';
+import { mapChangeTypeToPrisma, mapReplanEventTypeToPrisma } from '../lib/replanning/change-type-mapper';
 
 export class PrismaPlacementRepository implements IPlacementRepository {
   private prisma: PrismaClient;
@@ -750,7 +751,7 @@ export class PrismaPlacementRepository implements IPlacementRepository {
       const event = await tx.replanEvent.create({
         data: {
           weekId: replanEventData.weekId,
-          type: replanEventData.type as any || 'MANUAL_REPLAN',
+          type: mapReplanEventTypeToPrisma(replanEventData.type),
           description: replanEventData.description || `Affected interviews: ${replanEventData.affectedInterviewsCount}`,
         },
       });
@@ -761,7 +762,7 @@ export class PrismaPlacementRepository implements IPlacementRepository {
           data: changesData.map(change => ({
             replanEventId: event.id,
             interviewId: change.interviewId,
-            changeType: change.changeType as any,
+            changeType: mapChangeTypeToPrisma(change.changeType),
             oldRoomId: change.beforeState.roomId,
             newRoomId: change.afterState.roomId,
             oldPanelId: change.beforeState.panelId,

@@ -41,7 +41,7 @@ export class Replanner {
 
   async execute(disruption: DisruptionInput): Promise<ReplanResult> {
     const startTime = Date.now();
-    const replanId = `REPLAN-${Date.now()}`;
+    const replanId = `REPLAN-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
     this.addAudit(`Starting replan process for ${disruption.type}`, 'INFO', disruption);
     this.addAudit(`Reason: ${disruption.reason}`);
@@ -132,7 +132,7 @@ export class Replanner {
 
         this.changes.push({
           interviewId: interview.id,
-          changeType: moveType as any,
+          changeType: moveType,
           oldRoomId: interview.roomId,
           newRoomId: bestMove.newRoom.id,
           oldPanelId: interview.panelId,
@@ -218,7 +218,7 @@ export class Replanner {
     };
   }
 
-  private determineChangeType(original: ScheduledInterview, move: any): string {
+  private determineChangeType(original: ScheduledInterview, move: any): ReplanChange['changeType'] {
     const timeChanged = original.startTime.getTime() !== move.newSlot.startDate.getTime();
     const roomChanged = original.roomId !== move.newRoom.id;
     const panelChanged = original.panelId !== move.newPanel.id;

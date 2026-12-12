@@ -1,22 +1,27 @@
 import { Request, Response, NextFunction } from 'express';
 import { roomService } from '../../lib/services/roomService';
+import { parsePaginationQuery } from '../../lib/validation/pagination';
 
 export class RoomController {
   async getRooms(req: Request, res: Response, next: NextFunction) {
     try {
-      const { available, search, day, weekId } = req.query;
-      const rooms = await roomService.getRooms({
+      const { available, search, day, weekId, page, limit } = req.query;
+      const pagination = parsePaginationQuery({ page, limit });
+      const result = await roomService.getRoomsPaginated({
         available: available !== undefined ? available === 'true' : undefined,
         search: search as string,
         day: day ? Number(day) : undefined,
         weekId: weekId as string,
+        pagination,
       });
 
       return res.json({
         success: true,
         source: 'database',
-        data: rooms || [],
-        count: rooms ? rooms.length : 0,
+        data: result.data || [],
+        count: result.data ? result.data.length : 0,
+        total: result.total,
+        pagination: result.pagination,
         timestamp: new Date().toISOString(),
       });
     } catch (error) {

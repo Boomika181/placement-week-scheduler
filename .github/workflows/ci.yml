@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - '**'
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, Typecheck & PostgreSQL Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_test_password
+          POSTGRES_DB: placement_scheduler_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://postgres:ci_test_password@localhost:5432/placement_scheduler_ci?schema=public
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate Prisma schema
+        run: npm run db:validate
+
+      - name: Generate Prisma client
+        run: npm run db:generate
+
+      - name: Synchronise PostgreSQL schema (prisma db push)
+        run: npx prisma db push --accept-data-loss
+
+      - name: TypeScript typecheck (lint)
+        run: npm run lint
+
+      - name: Production build (frontend & server)
+        run: npm run build
+
+      - name: Run Scheduling Engine tests
+        run: npm run test:schedule
+
+      - name: Run Replanning Engine tests (PostgreSQL)
+        run: npm run test:replanning
+
+      - name: Run Conflicts & Unscheduled tests (PostgreSQL)
+        run: npm run test:conflicts
+
+      - name: Run Dashboard integration tests (PostgreSQL)
+        run: npm run test:dashboard
+
+      - name: Run Metrics integration tests (PostgreSQL)
+        run: npm run test:metrics
+
+      - name: Run Master E2E & Robustness tests (PostgreSQL)
+        run: npm run test:e2e
+
+      - name: Run Companies module tests (PostgreSQL)
+        run: npx tsx scripts/test-companies-module.ts
+
+      - name: Run Rooms module tests (PostgreSQL)
+        run: npx tsx scripts/test-rooms-module.ts
+
+      - name: Run Students module tests (PostgreSQL)
+        run: npx tsx scripts/test-students-module.ts
+
+      - name: Run PostgreSQL Persistence & Transaction Rollback tests
+        run: npx tsx scripts/test-postgres-persistence.ts
+
+      - name: Run API Optimization & Pagination Regression tests (PostgreSQL)
+        run: npx tsx scripts/test-api-optimizations.ts

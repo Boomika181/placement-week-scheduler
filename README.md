@@ -278,13 +278,174 @@ Server URL: **`http://localhost:3000`**
 
 ---
 
+## 🐳 Docker & Docker Compose Setup
+
+Run the complete Placement Week Scheduler stack (Node.js 22 production server + PostgreSQL 16 + automatic Prisma schema initialization) in containers.
+
+### Prerequisites
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (macOS / Windows) or Docker Engine + Docker Compose v2 (Linux)
+- Verify Docker is running:
+  ```bash
+  docker --version
+  docker compose version
+  ```
+
+### Environment Configuration
+1. Create a local `.env` file from `.env.example` (never commit `.env`):
+   ```bash
+   cp .env.example .env
+   ```
+2. Review or customize the Docker Compose development variables in `.env`:
+   - `POSTGRES_DB` (default: `placement_scheduler`)
+   - `POSTGRES_USER` (default: `placement_user`)
+   - `POSTGRES_PASSWORD` (default: `change_me_local_dev_password` — override for local dev; never use production credentials)
+   - `POSTGRES_PORT` (default: `5432`)
+   - `PORT` (default: `3000`)
+   - `APP_URL` (default: `http://localhost:3000`)
+   - `GEMINI_API_KEY` (optional, preserved for Gemini AI features)
+
+### Build, Database Initialization & Startup
+```bash
+docker compose up --build -d
+```
+*(If host port `5432` is already in use locally, override it with `POSTGRES_PORT=5433 docker compose up --build -d`; containers still communicate internally over `postgres:5432`.)*
+What happens automatically:
+1. **`postgres`** starts PostgreSQL 16 (`postgres:16-alpine`) with a named persistent volume (`postgres_data`) and waits until `pg_isready` reports healthy.
+2. **`db-init`** runs `npm run db:push` (`prisma db push`, without `--accept-data-loss`) against the `postgres` service hostname to synchronize `prisma/schema.prisma`.
+3. **`app`** starts only after `postgres` is healthy and `db-init` completes successfully, binding `0.0.0.0:3000` inside the container as the non-root `node` user.
+
+Check container status and logs:
+```bash
+docker compose ps
+docker compose logs -f app
+```
+
+### Application Access & Health Check
+- **Application UI**: **`http://localhost:3000`**
+- **API Health Check**:
+  ```bash
+  curl http://localhost:3000/api/health
+  ```
+- **Verify Database Connectivity**:
+  ```bash
+  curl http://localhost:3000/api/status
+  ```
+
+### Stopping Containers (Preserve vs Reset Database)
+- **Stop containers and preserve local PostgreSQL data** (keeps the `postgres_data` volume):
+  ```bash
+  docker compose down
+  ```
+- **Stop containers and completely reset the local development database** (removes the `postgres_data` volume):
+  ```bash
+  docker compose down -v
+  ```
+
+---
+
+## ⚡ API Performance Testing (Grafana k6)
+
+### Architecture & Purpose
+The repository includes a reusable, non-destructive API performance-testing suite ([performance/read-only-api.js](performance/read-only-api.js)) integrated into [docker-compose.yml](docker-compose.yml) via an optional `performance` profile (`grafana/k6:0.55.0`):
+- **Isolated & Optional**: The `k6` service uses `profiles: ["performance"]` so it never starts during a normal `docker compose up`.
+- **Internal Networking**: Connects to the running application over the Docker Compose network (`http://app:3000`) after the `app` health check passes.
+- **Read-Only Safety**: Strictly exercises read-only `GET` endpoints only — never targets state-changing or destructive routes (`/dataset/reset`, `/dataset/generate`, `/schedule/generate`, `/replan`).
+- **Artifacts**: Scripts are mounted read-only (`/scripts:ro`); optional JSON summaries export to `performance/results/` (gitignored).
+
+### Tested Read-Only Endpoints
+- `GET /api/health`
+- `GET /api/dashboard`
+- `GET /api/companies`
+- `GET /api/rooms`
+- `GET /api/interviews?day=1`
+- `GET /api/schedule?day=1`
+- `GET /api/metrics`
+
+### Running Tests
+Ensure the Docker Compose stack is running (`docker compose up -d`), then run:
+
+**1. Smoke Test (`1` VU, `30s`)** — verifies baseline responsiveness and payload validity:
+```bash
+TEST_PROFILE=smoke docker compose --profile performance run --rm --no-deps k6 \
+  run --summary-export=/results/smoke-summary.json /scripts/read-only-api.js
+```
+
+**2. Staged Load Test (`1 → 5 → 10` VUs, `90s` total)** — ramps `15s → 1 VU`, `15s → 5 VUs`, `15s → 10 VUs`, holds `30s @ 10 VUs`, ramps `15s → 0 VUs`:
+```bash
+TEST_PROFILE=load docker compose --profile performance run --rm --no-deps k6 \
+  run --summary-export=/results/load-summary.json /scripts/read-only-api.js
+```
+
+### Metrics & Target Thresholds
+- **Metrics Collected**: Total requests (`http_reqs`), throughput (`req/s`), latency (`avg`, `med`, `p90`, `p95`, `p99`, `max`), per-endpoint `Trend` latencies, HTTP error rate (`http_req_failed`), and structural payload `checks`.
+- **Development Thresholds**:
+  - `http_req_failed < 1%`
+  - `http_req_duration p(95) < 2000ms`
+  - `http_req_duration p(99) < 4000ms`
+  - `checks > 99%`
+
+### Verified Local Docker Benchmark Results
+Measured on local Docker Desktop (`aarch64`, Node.js 22 container + PostgreSQL 16 container):
+
+| Profile | VUs / Duration | Requests | Throughput | Avg | Med | p90 | p95 | p99 | Error Rate | Checks | Thresholds |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **Smoke** | 1 VU / 30s | 182 | 5.85 req/s | 24.26 ms | 11.04 ms | 91.12 ms | 95.37 ms | 106.86 ms | 0.00% | 364/364 (100%) | **PASS** |
+| **Staged Load** | 1→5→10→0 VUs / 90s | 2,877 | 31.66 req/s | 43.74 ms | 23.02 ms | 128.60 ms | 171.35 ms | 211.00 ms | 0.00% | 5,754/5,754 (100%) | **PASS** |
+
+**Per-Endpoint Latency (Staged Load, 10 max VUs)**:
+- `GET /api/companies`: `avg 143.61 ms`, `p95 213.02 ms`, `p99 230.68 ms` (~1.87 MB/response)
+- `GET /api/rooms`: `avg 76.33 ms`, `p95 151.43 ms`, `p99 177.50 ms` (~999 KB/response)
+- `GET /api/interviews?day=1`: `avg 38.10 ms`, `p95 76.50 ms`, `p99 82.23 ms` (~369 KB/response)
+- `GET /api/schedule?day=1`: `avg 24.70 ms`, `p95 41.18 ms`, `p99 50.62 ms` (~224 KB/response)
+- `GET /api/metrics`: `avg 15.90 ms`, `p95 27.97 ms`, `p99 32.45 ms` (~17 KB/response)
+- `GET /api/dashboard`: `avg 5.07 ms`, `p95 9.71 ms`, `p99 15.47 ms` (~433 B/response)
+- `GET /api/health`: `avg 2.50 ms`, `p95 6.19 ms`, `p99 33.85 ms` (~99 B/response)
+
+### Known Limitations & Identified Bottlenecks
+- **Local Benchmark Scope**: Executed on a single developer machine (Docker Desktop) up to 10 VUs against a read-only workload; these results establish a repeatable local baseline and do **not** prove production horizontal scalability.
+- **Initial Baseline Bottlenecks (Before Optimization)**: `GET /api/companies` (~1.87 MB) and `GET /api/rooms` (~999 KB) eagerly loaded full nested Prisma relations (`shortlists -> student`, `interviews -> student/company/panel`), causing 1.4 GB (`16 MB/s`) of response transfer during the 90-second load test and dominating tail latency.
+
+### Backend Performance Optimization (Phase 4)
+Based on the baseline k6 measurements, the following targeted backend and database optimizations were implemented without breaking frontend compatibility:
+1. **Company API Projection & Grouped DB Aggregation** (`src/lib/services/companyService.ts`): Replaced eager loading of 4,299 shortlists + nested `Student` records and full `Interview` rows with a Prisma `select` projection, `_count` for `shortlists`/`panels`, and a single PostgreSQL `prisma.interview.groupBy({ by: ['companyId', 'status'] })` aggregation. Detail records remain available via `GET /api/companies/:id`.
+2. **Room API Selective Projection** (`src/lib/services/roomService.ts`): Replaced full `include` of nested `Student`, `Company`, and `Panel` tables with selective `select` projections preserving all fields rendered by `RoomsPageView.tsx` (`id`, `name`, `collegeId`) while stripping unused columns.
+3. **Validated Pagination** (`src/lib/validation/pagination.ts`, `GET /api/companies`, `GET /api/rooms`): Added optional `page` and `limit` query parameters (`MAX_PAGE_LIMIT = 100`, HTTP `400` on invalid values) returning `total` and `pagination` metadata (`page`, `limit`, `total`, `totalPages`, `hasNextPage`, `hasPreviousPage`) while remaining backward-compatible when omitted.
+4. **Express Gzip Compression** (`server.ts`): Added `compression({ threshold: 1024, level: 6 })` to compress JSON payloads `>= 1 KB` without adding overhead to tiny responses like `/api/health` (`99 B`) or `/api/dashboard` (`430 B`).
+5. **Composite PostgreSQL Indexes** (`prisma/schema.prisma`): Added 5 composite indexes aligned with hot query patterns: `Company(day, priorityTier, name)`, `Interview(day, startTime)`, `Interview(companyId, status)`, `Interview(roomId, day, startTime)`, and `Interview(weekId, day, status)`.
+
+### Before-and-After Comparison (90s Staged Load Test: `1 → 5 → 10 → 0` VUs)
+
+| Metric | Baseline (Before) | Optimized (After) | Change |
+|---|---:|---:|---:|
+| **Total Requests** | 2,877 | **3,318** | **+15.3%** |
+| **Throughput (req/s)** | 31.66 req/s | **36.74 req/s** | **+16.0%** |
+| **Average Latency** | 43.74 ms | **19.90 ms** | **-54.5%** |
+| **Median Latency** | 23.02 ms | **12.38 ms** | **-46.2%** |
+| **p90 Latency** | 128.60 ms | **49.02 ms** | **-61.9%** |
+| **p95 Latency** | 171.35 ms | **57.77 ms** | **-66.3%** |
+| **p99 Latency** | 211.00 ms | **72.99 ms** | **-65.4%** |
+| **HTTP Error Rate** | 0.00% | **0.00%** | Unchanged |
+| **Total Data Transferred (k6)** | 1.4 GB (16 MB/s) | **459 MB (5.1 MB/s)** | **-67.2%** |
+| **`GET /api/companies` Avg / p95** | 143.61 ms / 213.02 ms | **6.71 ms / 12.38 ms** | **-95.3% / -94.2%** |
+| **`GET /api/companies` Payload (Raw / Gzip)** | 1,874,609 B / — | **20,320 B / 2,290 B** | **-98.9% / -99.88%** |
+| **`GET /api/rooms` Avg / p95** | 76.33 ms / 151.43 ms | **42.27 ms / 69.29 ms** | **-44.6% / -54.2%** |
+| **`GET /api/rooms` Payload (Raw / Gzip)** | 998,880 B / — | **336,639 B / 29,452 B** | **-66.3% / -97.1%** |
+
+**Smoke Test (1 VU, 30s — After Optimization)**: `196` requests (`6.39 req/s`), `avg 11.85 ms`, `med 7.91 ms`, `p95 32.82 ms`, `p99 34.40 ms`, `0.00%` error rate, `392/392` checks passed, `25.87 MB` transferred (down from `91 MB`).
+
+### Remaining Performance Limitations
+- `GET /api/rooms` without `?day=` still returns interviews across all 4 placement days (`336.6 KB` raw / `29.5 KB` gzip); filtering by `?day=` (which `RoomsPageView.tsx` already does) or using `page`/`limit` reduces this further.
+- `GET /api/interviews?day=1` (`368.6 KB` raw / `17.2 KB` gzip, `avg 34.56 ms`) and `GET /api/schedule?day=1` (`223.8 KB` raw / `13.8 KB` gzip, `avg 30.58 ms`) are now the top remaining latency contributors and could benefit from selective field projection and pagination in a future iteration.
+
+---
+
 ## 🧪 Master Automated Test Suite Commands
 
 ```bash
 # Run Master E2E & Robustness Audit Suite (26 assertions)
 npx tsx scripts/test-e2e-master.ts
 
-# Run Individual Module & Integration Test Suites (103 assertions)
+# Run Individual Module & Integration Test Suites (99 assertions)
 npx tsx scripts/test-replanning.ts       # 17 assertions
 npx tsx scripts/test-metrics.ts          # 11 assertions
 npx tsx scripts/test-rooms-module.ts     # 12 assertions
@@ -298,13 +459,13 @@ npx tsx scripts/test-dashboard.ts        # 11 assertions
 npm run lint
 ```
 
-**Total Automated Test Coverage**: **129 PASSED, 0 FAILED, 0 LINT ERRORS**.
+**Total Automated Test Coverage**: **125 PASSED, 0 FAILED, 0 LINT ERRORS**.
 
 ---
 
 ## 🎯 Submission Verification Summary
 
-- **Total Automated Test Assertions**: **129 PASSED, 0 FAILED**
+- **Total Automated Test Assertions**: **125 PASSED, 0 FAILED**
 - **TypeScript Typecheck Status**: **0 LINT ERRORS** (`npm run lint` clean)
 - **Database Schema**: Fully synchronized via Prisma ORM (`prisma/schema.prisma`)
 - **Backend API & Frontend GUI**: 100% database-derived with 0 hardcoded fallback numbers

@@ -4,3 +4,4 @@ export * from './impact-analyzer';
 export * from './candidate-mover';
 export * from './replan-scorer';
 export * from './replanner';
+export * from './change-type-mapper';

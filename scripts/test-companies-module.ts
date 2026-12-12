@@ -96,4 +96,7 @@ async function runCompaniesModuleTests() {
   }
 }
 
-runCompaniesModuleTests().catch(console.error);
+runCompaniesModuleTests().catch((error) => {
+  console.error('runCompaniesModuleTests failed unexpectedly:', error);
+  process.exit(1);
+});

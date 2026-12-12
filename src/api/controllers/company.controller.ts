@@ -1,23 +1,28 @@
 import { Request, Response, NextFunction } from 'express';
 import { companyService } from '../../lib/services/companyService';
+import { parsePaginationQuery } from '../../lib/validation/pagination';
 
 export class CompanyController {
   async getCompanies(req: Request, res: Response, next: NextFunction) {
     try {
-      const { day, status, tier, search, weekId } = req.query;
-      const companies = await companyService.getCompanies({
+      const { day, status, tier, search, weekId, page, limit } = req.query;
+      const pagination = parsePaginationQuery({ page, limit });
+      const result = await companyService.getCompaniesPaginated({
         day: day ? Number(day) : undefined,
         status: status as string,
         tier: tier ? Number(tier) : undefined,
         search: search as string,
         weekId: weekId as string,
+        pagination,
       });
 
       return res.json({
         success: true,
         source: 'database',
-        data: companies || [],
-        count: companies ? companies.length : 0,
+        data: result.data || [],
+        count: result.data ? result.data.length : 0,
+        total: result.total,
+        pagination: result.pagination,
         timestamp: new Date().toISOString(),
       });
     } catch (error) {

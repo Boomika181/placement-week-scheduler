@@ -1,6 +1,7 @@
 import prisma, { checkDatabaseConnection } from '../db';
 import { placementRepository } from '../../db/repository';
 import { ReplanChange } from './types';
+import { mapChangeTypeToPrisma, mapReplanEventTypeToPrisma } from './change-type-mapper';
 
 export class ReplanAuditor {
   static async persistChanges(
@@ -10,6 +11,8 @@ export class ReplanAuditor {
     changes: ReplanChange[]
   ) {
     const isConnected = await checkDatabaseConnection();
+    const persistableChanges = changes.filter((c) => c.changeType !== 'UNCHANGED');
+    const prismaEventType = mapReplanEventTypeToPrisma(triggerType);
 
     if (isConnected) {
       return await prisma.$transaction(
@@ -18,20 +21,23 @@ export class ReplanAuditor {
           const event = await tx.replanEvent.create({
             data: {
               id: replanId,
-              type: (triggerType as any) || 'MANUAL_REPLAN',
+              type: prismaEventType,
               description: reason,
             },
           });
 
           // 2. Apply Changes to Interviews and Create ScheduleChanges
-          const sortedChanges = [...changes].sort((a, b) => a.interviewId.localeCompare(b.interviewId));
+          const sortedChanges = [...persistableChanges].sort((a, b) => a.interviewId.localeCompare(b.interviewId));
 
           for (const change of sortedChanges) {
+            const prismaChangeType = mapChangeTypeToPrisma(change.changeType);
+
             if (change.changeType === 'UNSCHEDULED' || change.changeType === 'CANCELLED') {
               await tx.interview.update({
                 where: { id: change.interviewId },
                 data: {
                   status: change.changeType === 'CANCELLED' ? 'CANCELLED' : 'FAILED',
+                  unscheduledReason: change.changeType === 'UNSCHEDULED' ? change.reason : null,
                 },
               });
             } else {
@@ -43,16 +49,17 @@ export class ReplanAuditor {
                   startTime: change.newStartTime!,
                   endTime: change.newEndTime!,
                   status: 'SCHEDULED',
+                  unscheduledReason: null,
                 },
               });
             }
 
-            // Create ScheduleChange record
+            // Create ScheduleChange record with explicit Prisma ChangeType mapping
             await tx.scheduleChange.create({
               data: {
                 replanEventId: event.id,
                 interviewId: change.interviewId,
-                changeType: change.changeType as any,
+                changeType: prismaChangeType,
                 oldRoomId: change.oldRoomId,
                 newRoomId: change.newRoomId,
                 oldPanelId: change.oldPanelId,
@@ -74,9 +81,9 @@ export class ReplanAuditor {
       );
     } else {
       // In-Memory Repository Persistence
-      const repoChanges = changes.map((c) => ({
+      const repoChanges = persistableChanges.map((c) => ({
         interviewId: c.interviewId,
-        changeType: c.changeType as any,
+        changeType: mapChangeTypeToPrisma(c.changeType),
         beforeState: {
           roomId: c.oldRoomId,
           panelId: c.oldPanelId,
@@ -99,7 +106,7 @@ export class ReplanAuditor {
       const updatedInterviewsMap = new Map();
 
       for (const inv of currentInterviews) {
-        const change = changes.find((ch) => ch.interviewId === inv.id);
+        const change = persistableChanges.find((ch) => ch.interviewId === inv.id);
         if (change) {
           if (change.changeType === 'UNSCHEDULED' || change.changeType === 'CANCELLED') {
             updatedInterviewsMap.set(inv.id, {
@@ -124,12 +131,12 @@ export class ReplanAuditor {
 
       return await placementRepository.saveReplanTransaction(
         {
-          type: triggerType as any,
+          type: prismaEventType as any,
           description: reason,
-          affectedInterviewsCount: changes.length,
+          affectedInterviewsCount: persistableChanges.length,
           executionTimeMs: 15,
           frozenInterviewsCount: 0,
-          rescheduledCount: changes.length,
+          rescheduledCount: persistableChanges.length,
           cancelledCount: 0,
           validated: true,
           timestamp: new Date(),

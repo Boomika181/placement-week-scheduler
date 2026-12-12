@@ -334,7 +334,9 @@ export class InterviewService {
           }),
         ]);
 
-        const unscheduledInterviews = cancelledCount;
+        const unscheduledList = await scheduleService.getUnscheduledInterviews();
+        const filteredUnscheduled = day !== undefined ? unscheduledList.filter((u) => u.day === day) : unscheduledList;
+        const unscheduledInterviews = filteredUnscheduled.length + cancelledCount;
         const totalRelevant = scheduledCount + completedCount + movedCount + delayedCount + unscheduledInterviews;
         const occupiedRooms = occupiedGroup.length;
 

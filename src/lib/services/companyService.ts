@@ -1,10 +1,37 @@
 import prisma, { checkDatabaseConnection } from '../db';
 import { placementRepository } from '../../db/repository';
 import type { Company, CompanyStatus } from '../types';
+import {
+  buildPaginationMeta,
+  PaginationMeta,
+  PaginationParams,
+} from '../validation/pagination';
+
+export interface CompanyFilters {
+  day?: number;
+  status?: string;
+  tier?: number;
+  search?: string;
+  weekId?: string;
+  pagination?: PaginationParams;
+}
+
+export interface PaginatedCompaniesResult {
+  data: Company[];
+  total: number;
+  pagination: PaginationMeta;
+}
 
 export class CompanyService {
-  async getCompanies(filters?: { day?: number; status?: string; tier?: number; search?: string; weekId?: string }): Promise<Company[]> {
+  async getCompanies(filters?: CompanyFilters): Promise<Company[]> {
+    const result = await this.getCompaniesPaginated(filters);
+    return result.data;
+  }
+
+  async getCompaniesPaginated(filters?: CompanyFilters): Promise<PaginatedCompaniesResult> {
+    const pagination = filters?.pagination;
     const isConnected = await checkDatabaseConnection();
+
     if (isConnected) {
       try {
         const where: Record<string, unknown> = {};
@@ -22,40 +49,104 @@ export class CompanyService {
           where.name = { contains: q, mode: 'insensitive' };
         }
 
-        const interviewWhere: Record<string, any> = {};
-        if (filters?.day !== undefined) interviewWhere.day = Number(filters.day);
-        if (filters?.weekId) interviewWhere.weekId = filters.weekId;
-
-        const companies = await prisma.company.findMany({
-          where,
-          include: {
-            panels: true,
-            shortlists: {
-              include: {
-                student: true,
+        const [total, companies] = await Promise.all([
+          prisma.company.count({ where }),
+          prisma.company.findMany({
+            where,
+            select: {
+              id: true,
+              name: true,
+              priorityTier: true,
+              cgpaCutoff: true,
+              interviewDuration: true,
+              panelsCount: true,
+              day: true,
+              startTime: true,
+              endTime: true,
+              status: true,
+              createdAt: true,
+              updatedAt: true,
+              panels: {
+                select: {
+                  id: true,
+                  name: true,
+                  active: true,
+                },
+              },
+              _count: {
+                select: {
+                  shortlists: true,
+                  panels: true,
+                },
               },
             },
-            interviews: {
-              where: Object.keys(interviewWhere).length > 0 ? interviewWhere : undefined,
-            },
-          },
-          orderBy: [{ day: 'asc' }, { priorityTier: 'asc' }, { name: 'asc' }],
-        });
+            orderBy: [{ day: 'asc' }, { priorityTier: 'asc' }, { name: 'asc' }],
+            ...(pagination?.enabled ? { skip: pagination.skip, take: pagination.limit } : {}),
+          }),
+        ]);
 
-        if (companies.length > 0 || (filters && Object.keys(filters).length > 0)) {
+        if (total > 0 || pagination?.enabled || (filters && Object.keys(filters).length > 0)) {
+          const companyIds = companies.map((c) => c.id);
+          const interviewCountsByCompany = new Map<
+            string,
+            { scheduled: number; completed: number; cancelled: number }
+          >();
+
+          if (companyIds.length > 0) {
+            const interviewWhere: Record<string, unknown> = {
+              companyId: { in: companyIds },
+            };
+            if (filters?.day !== undefined) interviewWhere.day = Number(filters.day);
+            if (filters?.weekId) interviewWhere.weekId = filters.weekId;
+
+            const grouped = await prisma.interview.groupBy({
+              by: ['companyId', 'status'],
+              where: interviewWhere,
+              _count: { _all: true },
+            });
+
+            for (const row of grouped) {
+              if (!interviewCountsByCompany.has(row.companyId)) {
+                interviewCountsByCompany.set(row.companyId, {
+                  scheduled: 0,
+                  completed: 0,
+                  cancelled: 0,
+                });
+              }
+              const entry = interviewCountsByCompany.get(row.companyId)!;
+              const count = row._count._all;
+              if (
+                row.status === 'SCHEDULED' ||
+                row.status === 'COMPLETED' ||
+                row.status === 'IN_PROGRESS'
+              ) {
+                entry.scheduled += count;
+              }
+              if (row.status === 'COMPLETED') {
+                entry.completed += count;
+              }
+              if (row.status === 'CANCELLED') {
+                entry.cancelled += count;
+              }
+            }
+          }
+
           const mapped = companies.map((c) => {
-            const shortlists = c.shortlists || [];
-            const interviews = c.interviews || [];
-            const panels = c.panels || [];
-            const schedCount = interviews.filter((i) => i.status === 'SCHEDULED' || i.status === 'COMPLETED' || (i.status as any) === 'IN_PROGRESS').length;
-            const compCount = interviews.filter((i) => i.status === 'COMPLETED').length;
-            const cancCount = interviews.filter((i) => i.status === 'CANCELLED').length;
-            const shortCount = shortlists.length;
+            const counts = interviewCountsByCompany.get(c.id) || {
+              scheduled: 0,
+              completed: 0,
+              cancelled: 0,
+            };
+            const shortCount = c._count.shortlists;
+            const schedCount = counts.scheduled;
+            const compCount = counts.completed;
+            const cancCount = counts.cancelled;
             const unschedCount = Math.max(0, shortCount - (schedCount + compCount));
 
+            const { _count, ...companyFields } = c;
             return {
-              ...c,
-              panelsCount: panels.length || c.panelsCount || 1,
+              ...companyFields,
+              panelsCount: _count.panels || c.panelsCount || 1,
               shortlistedCount: shortCount,
               scheduledCount: schedCount,
               completedCount: compCount,
@@ -64,7 +155,14 @@ export class CompanyService {
             };
           });
 
-          return mapped as unknown as Company[];
+          const effectiveLimit = pagination?.enabled ? pagination.limit : Math.max(1, total);
+          const effectivePage = pagination?.enabled ? pagination.page : 1;
+
+          return {
+            data: mapped as unknown as Company[],
+            total,
+            pagination: buildPaginationMeta(total, effectivePage, effectiveLimit),
+          };
         }
       } catch (error) {
         console.warn('[CompanyService.getCompanies DB error, falling back]:', error);
@@ -72,25 +170,47 @@ export class CompanyService {
     }
 
     // Repository Fallback
-    const repoCompanies = await placementRepository.getCompanies();
-    const allShortlists = await placementRepository.getShortlists();
-    const allInterviews = await placementRepository.getInterviews(filters?.weekId ? { weekId: filters.weekId } : undefined);
-    const allPanels = await placementRepository.getPanels();
+    const [repoCompanies, allShortlists, allInterviews, allPanels] = await Promise.all([
+      placementRepository.getCompanies(),
+      placementRepository.getShortlists(),
+      placementRepository.getInterviews(filters?.weekId ? { weekId: filters.weekId } : undefined),
+      placementRepository.getPanels(),
+    ]);
+
+    const shortlistsByCompany = new Map<string, number>();
+    for (const s of allShortlists) {
+      shortlistsByCompany.set(s.companyId, (shortlistsByCompany.get(s.companyId) || 0) + 1);
+    }
+
+    const scheduledByCompany = new Map<string, number>();
+    for (const i of allInterviews) {
+      if (filters?.day !== undefined && i.day !== Number(filters.day)) continue;
+      if ((i.status as string) === 'SCHEDULED' || (i.status as string) === 'COMPLETED') {
+        scheduledByCompany.set(i.companyId, (scheduledByCompany.get(i.companyId) || 0) + 1);
+      }
+    }
+
+    const panelsByCompany = new Map<string, Array<{ id: string; name: string; active: boolean }>>();
+    for (const p of allPanels) {
+      if (!panelsByCompany.has(p.companyId)) panelsByCompany.set(p.companyId, []);
+      panelsByCompany.get(p.companyId)!.push({
+        id: p.id,
+        name: p.name || `Panel ${p.panelNumber}`,
+        active: p.isAvailable,
+      });
+    }
 
     let result = repoCompanies.map((c) => {
-      const compShortlists = allShortlists.filter((s) => s.companyId === c.id);
-      const compInterviews = allInterviews.filter((i) => i.companyId === c.id && (filters?.day === undefined || i.day === Number(filters.day)));
-      const compPanels = allPanels.filter((p) => p.companyId === c.id);
-      const schedCount = compInterviews.filter((i) => (i.status as string) === 'SCHEDULED' || (i.status as string) === 'COMPLETED').length;
+      const compPanels = panelsByCompany.get(c.id) || [];
+      const shortCount = shortlistsByCompany.get(c.id) || 0;
+      const schedCount = scheduledByCompany.get(c.id) || 0;
 
       return {
         ...c,
         panelsCount: compPanels.length || c.maxPanels || 1,
-        shortlistedCount: compShortlists.length,
+        shortlistedCount: shortCount,
         scheduledCount: schedCount,
-        unscheduledCount: Math.max(0, compShortlists.length - schedCount),
-        shortlists: compShortlists,
-        interviews: compInterviews,
+        unscheduledCount: Math.max(0, shortCount - schedCount),
         panels: compPanels,
       };
     });
@@ -106,7 +226,19 @@ export class CompanyService {
       const q = filters.search.trim().toLowerCase();
       result = result.filter((c) => c.name.toLowerCase().includes(q));
     }
-    return result as unknown as Company[];
+
+    const total = result.length;
+    const sliced = pagination?.enabled
+      ? result.slice(pagination.skip, pagination.skip + pagination.limit)
+      : result;
+    const effectiveLimit = pagination?.enabled ? pagination.limit : Math.max(1, total);
+    const effectivePage = pagination?.enabled ? pagination.page : 1;
+
+    return {
+      data: sliced as unknown as Company[],
+      total,
+      pagination: buildPaginationMeta(total, effectivePage, effectiveLimit),
+    };
   }
 
   async getCompanyById(id: string): Promise<Company | null> {
